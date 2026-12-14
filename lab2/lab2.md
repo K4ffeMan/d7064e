@@ -58,3 +58,62 @@ The top angle seems to be fine since we can clearly see the measured range incre
 
 Chaning the unwrap to wrap explicitly gave a much better result: 
 ![task-1-out2](/img/output.png)
+
+## Task 2
+
+For Task 2 I used the events from `dataset/dvSave-2024_11_26_11_34_19.aedat4` and cropped a 25 × 25 pixel region around the center `(188, 118)`. This keeps the number of input neurons low while still providing event information close to the center of the spinning wheel. The crop preview was used to verify that the area contained enough events and that the center was placed correctly.
+
+The event timestamps were converted into seconds relative to the first cropped event and the events were divided into time bins of 5 ms. Each bin was represented as a two-channel event frame:
+
+```python
+event_bins = np.zeros(
+    (num_bins, 2, CROP_HEIGHT, CROP_WIDTH),
+    dtype=np.float32,
+)
+```
+
+One channel stores positive events and the other stores negative events. Each bin was normalized by its maximum count so that bins with many events do not automatically have a larger scale than bins with few events.
+
+The ground-truth labels from Task 1 were then aligned with the event bins using `time_s` instead of stretching the label sequence to match the recording duration. Only the overlap between the event timestamps and the ground-truth timestamps was used. Because the wheel angle is a line angle and repeats every 180°, the target angle was represented with a 360° unit vector:
+
+```python
+target_sin = np.sin(2 * target_angles_rad)
+target_cos = np.cos(2 * target_angles_rad)
+```
+
+This gives the network a continuous circular representation and prevents the model from treating angles at 179° and 0° as two unrelated values. I used 12 consecutive event bins as one sequence. The SNN therefore has time to accumulate events before producing an angle estimate.
+
+The network has an input linear layer that maps the 25 × 25 event frame to 128 features, a leaky integrate-and-fire layer, and a two-neuron readout layer:
+
+```python
+class AngleSNN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.input_layer = nn.Linear(2 * CROP_HEIGHT * CROP_WIDTH, 128)
+        self.lif = snn.Leaky(beta=0.9, spike_grad=surrogate.fast_sigmoid())
+        self.readout = nn.Linear(128, 2)
+```
+
+The two readout values were interpreted as `[sin(2θ), cos(2θ)]` and converted back to degrees with `atan2` at prediction time. The loss also uses the circular representation and is calculated from the difference between the predicted and target unit vectors.
+
+The 688 available time bins were split chronologically into 80% training data and 20% validation data. A chronological split is preferable here because the samples are time-series samples and a random split could place almost identical neighboring samples in both sets. I used AdamW with learning rate `3e-4`, a learning-rate scheduler, and early stopping with a patience of 10 epochs. Training was stopped after 41 epochs.
+
+### Result
+
+![Task 2 crop preview](/img/center-188-118.png)
+
+The crop preview shows the 25 × 25 region in the center of the wheel. The crop is small but still receives clear event patterns from the rotating wheel.
+
+![Task 2 training and validation loss](/img/task2_training_validation_loss.png)
+
+The training loss decreases quickly and remains low. The validation loss fluctuates more, which is expected for this relatively small dataset and small crop, but the early-stopping result restores the best validation weights.
+
+![Task 2 angle estimation](/img/task2_angle_estimate.png)
+
+The validation prediction follows the ground-truth trend in the recording, but the estimate is less stable and biased below the ground truth for much of the validation interval. The validation RMS error was:
+
+```text
+Validation RMS error: 18.99 degrees
+```
+
+An RMS error of about 19° can still capture the general direction and motion of the wheel, but it is not very accurate for a precise angle estimate. The result could likely be improved by using a larger crop, a longer sequence length, more recordings for training, a larger network, or tuning the bin duration and learning rate. It could also be improved by training on several recordings instead of one recording.
