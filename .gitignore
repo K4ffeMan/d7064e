@@ -2,3 +2,7 @@
 dataset/*
 data/*
 things2read/
+
+lab2/.vscode/*
+*.pyc   
+.vscode/
